@@ -173,18 +173,29 @@ function processMessages(messages) {
   }));
 }
 
-function normalizePayload(body) {
-  const payload = body && typeof body === 'object' ? { ...body } : {};
-
-  if (!Array.isArray(payload.messages)) {
-    payload.messages = [{ role: 'user', content: String(payload.prompt || '') }];
+function readMessages(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  if (body.stream !== undefined && typeof body.stream !== 'boolean') return null;
+  if (body.messages === undefined && typeof body.prompt === 'string') {
+    return [{ role: 'user', content: body.prompt }];
   }
+  if (!Array.isArray(body.messages) || !body.messages.length || body.prompt !== undefined) return null;
+  if (!body.messages.every(message => message && typeof message === 'object' && !Array.isArray(message))) {
+    return null;
+  }
+  return body.messages;
+}
+
+function normalizePayload(body, messages = readMessages(body)) {
+  if (!messages) throw new TypeError('Expected messages or a text prompt');
+  const payload = { ...body };
+  delete payload.prompt;
 
   if (typeof payload.temperature === 'number') {
     payload.temperature = Math.min(payload.temperature, POLICY.maxTemperature);
   }
 
-  payload.messages = processMessages(payload.messages);
+  payload.messages = processMessages(messages);
   return payload;
 }
 
@@ -333,7 +344,13 @@ function createApp(options = {}) {
     const started = Date.now();
 
     try {
-      const originalMessages = Array.isArray(req.body.messages) ? req.body.messages : [];
+      const originalMessages = readMessages(req.body);
+      if (!originalMessages) {
+        return res.status(400).json({ error: { message: 'Supply messages or one text prompt and a boolean stream flag.' } });
+      }
+      if (POLICY.redactPII && req.body.stream === true) {
+        return res.status(400).json({ error: { message: 'Use stream: false for PII-redacted responses.' } });
+      }
       const evaluation = evaluateInput(originalMessages);
 
       if (evaluation.blocked) {
@@ -356,8 +373,13 @@ function createApp(options = {}) {
         });
       }
 
-      const payload = normalizePayload(req.body);
+      const payload = normalizePayload(req.body, originalMessages);
       const upstreamResponse = await proxyToUpstream(payload, req.headers, targetApi);
+
+      if (POLICY.redactPII && /^text\/event-stream\b/i.test(upstreamResponse.headers.get('content-type') || '')) {
+        await upstreamResponse.body?.cancel();
+        throw new Error('Unexpected streaming response from upstream');
+      }
 
       writeAudit({
         type: 'completion',

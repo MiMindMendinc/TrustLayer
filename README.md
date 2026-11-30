@@ -6,7 +6,7 @@
 [![CI](https://github.com/MiMindMendinc/TrustLayer/actions/workflows/ci.yml/badge.svg)](https://github.com/MiMindMendinc/TrustLayer/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-TrustLayer is a small Node.js proxy that sits between an app and any OpenAI-compatible `/v1/chat/completions` endpoint, including local model servers. Before a prompt leaves your network it redacts common PII, blocks obvious prompt-injection attempts and a fixed set of high-risk topics, and caps temperature. On the way back it applies the same redaction to the model's reply (including streamed chunks) and writes a JSONL audit record that stores a SHA-256 hash of the input instead of the raw text. The whole gateway is one readable file, [`trustlayer.js`](trustlayer.js), so a reviewer can audit every rule.
+TrustLayer is a small Node.js proxy that sits between an app and any OpenAI-compatible `/v1/chat/completions` endpoint, including local model servers. Before a prompt leaves your network it redacts common PII, blocks obvious prompt-injection attempts and a fixed set of high-risk topics, and caps temperature. On the way back it applies the same redaction to the model's completed reply text and writes a JSONL audit record that stores a SHA-256 hash of the input instead of the raw text. The whole gateway is one readable file, [`trustlayer.js`](trustlayer.js), so a reviewer can audit every rule.
 
 Built by **Michigan MindMend Inc.** as a demonstration of hands-on, privacy-first AI safety engineering.
 
@@ -25,7 +25,7 @@ App
   → TrustLayer input checks   (block jailbreak / restricted topic → HTTP 400 + audit record)
   → PII redaction + arithmetic correction + temperature cap
   → OpenAI-compatible provider or local model server
-  → TrustLayer response checks (PII redaction + arithmetic correction on JSON or SSE chunks)
+  → TrustLayer response checks (PII redaction on completed JSON reply text; arithmetic correction on supported text)
   → App
 ```
 
@@ -38,7 +38,7 @@ App
 - **Restricted-topic blocking** — built-in categories: `dangerous_weapons`, `credential_abuse`, `malware`, and `doxxing`. Blocked requests return HTTP 400 and are never forwarded.
 - **Temperature cap** — requested `temperature` values above the configured maximum are lowered.
 - **Arithmetic correction** — `correctSimpleMath` finds simple integer statements of the form `a + b = c` (also `-`, `*`, `/`) and, when the stated result is wrong, rewrites it with the computed result (for example `2 + 2 = 5` becomes `2 + 2 = 4`). It runs on request messages and on model replies, including each streamed chunk. Division by zero is left unchanged. **It is always on in v1.1.0:** there is no environment variable to disable it, and it still runs when PII redaction is turned off.
-- **Streaming support** — Server-Sent Events passthrough, with redaction applied chunk by chunk.
+- **Streaming support** — With the default PII policy, request a completed JSON reply. Streaming requests return HTTP 400 before forwarding. SSE passthrough is available only when the operator explicitly disables PII redaction.
 - **Deterministic audit logging** — JSONL records in `./data/trustlayer-audit.jsonl` with run ID, outcome, duration, and a SHA-256 input hash. Raw text is stored only if you opt in.
 - **OpenAI-compatible API** — accepts `/v1/chat/completions` requests and forwards the caller's `Authorization` header upstream.
 - **Local / edge friendly** — point `TARGET_API` at a local OpenAI-compatible server (for example Ollama on port 11434).
